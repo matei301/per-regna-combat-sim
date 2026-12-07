@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Per Regna — Combat Simulator &amp; Minimum Fleet Finder</title>
+  <title>Per Regna — Combat Simulator &amp; Cargo Calculators</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -16,6 +16,8 @@
       <div class="mode-tabs" role="tablist">
         <button class="tab-btn active" data-tab="optimizer" role="tab" aria-selected="true" data-i18n="tabOptimizer">Minimum Fleet Finder</button>
         <button class="tab-btn" data-tab="sandbox" role="tab" aria-selected="false" data-i18n="tabSandbox">Custom Fleet Sandbox</button>
+        <button class="tab-btn" data-tab="cargo" role="tab" aria-selected="false">Building Cargo</button>
+        <button class="tab-btn" data-tab="ship-cargo" role="tab" aria-selected="false">Ship Cargo</button>
       </div>
       <div class="mode-tabs" id="lang-switcher" role="group" aria-label="Language">
         <button class="tab-btn lang-btn active" data-lang="en">EN</button>
@@ -26,7 +28,7 @@
     </div>
   </header>
 
-  <main class="workspace">
+  <main class="workspace" id="combat-workspace">
     <!-- LEFT PANEL: SCOUT REPORT (ENEMY TARGET) -->
     <section class="panel scout-panel">
       <div class="panel-header">
@@ -199,10 +201,323 @@
     </section>
   </main>
 
+  <!-- TAB 3: BUILDING CARGO CALCULATOR -->
+  <section id="tab-cargo" class="cargo-workspace tab-content" hidden>
+    <div class="cargo-panel">
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>1. Building &amp; Levels</h2>
+          <div class="realm-pills" id="cargo-realm-filter" role="group">
+            <button type="button" class="pill active" data-realm="all">All</button>
+            <button type="button" class="pill" data-realm="1">R1</button>
+            <button type="button" class="pill" data-realm="2">R2</button>
+            <button type="button" class="pill" data-realm="3">R3</button>
+            <button type="button" class="pill" data-realm="4">R4</button>
+          </div>
+        </div>
+
+        <div class="cargo-field-group">
+          <label for="cargo-building-select">Building</label>
+          <select id="cargo-building-select" class="cargo-select"></select>
+          <div id="cargo-building-meta" class="cargo-building-meta"></div>
+        </div>
+
+        <div class="cargo-levels-row">
+          <div class="cargo-field-group">
+            <label for="cargo-current-level">Current Level</label>
+            <div class="cargo-stepper">
+              <button type="button" class="cargo-step-btn" id="cargo-cur-dec">−</button>
+              <input type="number" id="cargo-current-level" min="0" max="200" step="1" value="0" />
+              <button type="button" class="cargo-step-btn" id="cargo-cur-inc">+</button>
+            </div>
+          </div>
+          <div class="cargo-level-arrow">→</div>
+          <div class="cargo-field-group">
+            <label for="cargo-target-level">Target Level</label>
+            <div class="cargo-stepper">
+              <button type="button" class="cargo-step-btn" id="cargo-tgt-dec">−</button>
+              <input type="number" id="cargo-target-level" min="1" max="200" step="1" value="10" />
+              <button type="button" class="cargo-step-btn" id="cargo-tgt-inc">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cargo-quick-row">
+          <div class="cargo-quick-presets">
+            <span class="muted">Quick target:</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-cargo-delta="1">+1</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-cargo-delta="5">+5</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-cargo-delta="10">+10</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-cargo-delta="20">+20</button>
+          </div>
+          <button type="button" id="cargo-btn-add-queue" class="btn btn-secondary btn-sm">+ Add to Queue</button>
+        </div>
+
+        <div id="cargo-level-warning" class="cargo-inline-warning" hidden></div>
+
+        <div id="cargo-queue-section" class="cargo-queue-section" hidden>
+          <div class="cargo-queue-header">
+            <div class="cargo-queue-title-row">
+              <h3>Shipment Queue <span id="cargo-queue-count" class="count-pill">0</span></h3>
+              <label class="cargo-toggle-inline">
+                <input type="checkbox" id="cargo-use-queue-toggle" checked />
+                <span>Calculate full queue</span>
+              </label>
+            </div>
+            <button type="button" id="cargo-btn-clear-queue" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+          <ul id="cargo-queue-list" class="cargo-queue-list"></ul>
+        </div>
+      </div>
+
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>2. Cargo Ship Type</h2>
+          <span class="cargo-hint-tag" id="cargo-selected-ship-tag">Freighter</span>
+        </div>
+        <div id="cargo-primary-ships-grid" class="cargo-ship-cards-grid"></div>
+        <details class="collapsible">
+          <summary>Other cargo-capable ships <span class="muted">(Recyclers, Refineries, Combat)</span></summary>
+          <div style="margin-top:8px;">
+            <select id="cargo-other-ship-select" class="cargo-select"></select>
+          </div>
+        </details>
+      </div>
+
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>3. Cargo Expanding Technologies</h2>
+          <span id="cargo-mult-badge" class="cargo-mult-badge">×1.00 (+0%)</span>
+        </div>
+        <div class="cargo-tech-list">
+          <div class="cargo-tech-row">
+            <div class="cargo-tech-info">
+              <div class="cargo-tech-name">Trade Networks <span class="cargo-realm-badge r2">R2</span></div>
+              <div class="cargo-tech-desc">+5% cargo capacity per level</div>
+            </div>
+            <div class="cargo-stepper compact">
+              <button type="button" class="cargo-step-btn" data-cargo-tech-step="tradeNetworksLvl" data-dir="-1">−</button>
+              <input type="number" id="cargo-tech-trade-networks" min="0" max="500" step="1" value="0" />
+              <button type="button" class="cargo-step-btn" data-cargo-tech-step="tradeNetworksLvl" data-dir="1">+</button>
+            </div>
+          </div>
+          <div class="cargo-tech-row">
+            <div class="cargo-tech-info">
+              <div class="cargo-tech-name">Galactic Commerce <span class="cargo-realm-badge r4">R4</span></div>
+              <div class="cargo-tech-desc">+8% cargo capacity per level</div>
+            </div>
+            <div class="cargo-stepper compact">
+              <button type="button" class="cargo-step-btn" data-cargo-tech-step="galacticCommerceLvl" data-dir="-1">−</button>
+              <input type="number" id="cargo-tech-galactic-commerce" min="0" max="500" step="1" value="0" />
+              <button type="button" class="cargo-step-btn" data-cargo-tech-step="galacticCommerceLvl" data-dir="1">+</button>
+            </div>
+          </div>
+          <div class="cargo-tech-row">
+            <div class="cargo-tech-info">
+              <div class="cargo-tech-name">Extra Cargo Bonus <span class="muted">(optional)</span></div>
+              <div class="cargo-tech-desc">Additional % from monuments, class, or events</div>
+            </div>
+            <div class="cargo-suffix-input">
+              <input type="number" id="cargo-tech-extra-bonus" min="0" max="10000" step="1" value="0" />
+              <span class="cargo-suffix">%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cargo-panel">
+      <div class="cargo-card cargo-hero-card">
+        <div class="hero-top">
+          <div>
+            <div class="cargo-hero-eyebrow" id="cargo-result-scope-label">Steel Refinery · Level 0 → 10</div>
+            <div class="cargo-hero-ship-line">
+              <span id="cargo-hero-ship-count" class="cargo-hero-number">0</span>
+              <span id="cargo-hero-ship-name" class="cargo-hero-unit">Freighters</span>
+            </div>
+          </div>
+          <div class="hero-actions">
+            <button type="button" id="cargo-btn-copy-ships" class="btn btn-primary btn-sm">Copy Count</button>
+            <button type="button" id="cargo-btn-copy-summary" class="btn btn-ghost btn-sm">Copy Summary</button>
+          </div>
+        </div>
+        <div class="cargo-capacity-bar-wrap">
+          <div class="cargo-capacity-bar-track">
+            <div id="cargo-capacity-bar-fill" class="cargo-capacity-bar-fill" style="width: 0%"></div>
+          </div>
+          <div class="cargo-capacity-stats">
+            <span>Cargo needed: <strong id="cargo-stat-total-cargo">0</strong></span>
+            <span>Per ship: <strong id="cargo-stat-per-ship">0</strong></span>
+            <span>Fleet cap: <strong id="cargo-stat-fleet-cap">0</strong></span>
+            <span>Spare: <strong id="cargo-stat-spare-cap">0</strong> (<span id="cargo-stat-fill-pct">0%</span> full)</span>
+          </div>
+        </div>
+        <div class="cargo-hauler-compare">
+          <div class="cargo-compare-label">Quick compare haulers <span class="muted">(click to select)</span></div>
+          <div id="cargo-hauler-compare-grid" class="cargo-compare-grid"></div>
+        </div>
+      </div>
+
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>Total Resources Needed</h2>
+          <span id="cargo-total-resources-exact" class="cargo-hint-tag">0</span>
+        </div>
+        <div id="cargo-resources-grid" class="cargo-resources-grid"></div>
+      </div>
+
+      <details class="collapsible" open>
+        <summary>Level-by-Level Breakdown <span id="cargo-breakdown-count" class="count-pill">0</span></summary>
+        <div class="cargo-table-wrap">
+          <table class="comp-table">
+            <thead id="cargo-breakdown-thead"></thead>
+            <tbody id="cargo-breakdown-tbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- TAB 4: SHIP CARGO CALCULATOR -->
+  <section id="tab-ship-cargo" class="cargo-workspace tab-content" hidden>
+    <div class="cargo-panel">
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>1. Ships to Build</h2>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <div class="realm-pills" id="ship-cargo-realm-filter" role="group">
+              <button type="button" class="pill active" data-realm="all">All</button>
+              <button type="button" class="pill" data-realm="1">R1</button>
+              <button type="button" class="pill" data-realm="2">R2</button>
+              <button type="button" class="pill" data-realm="3">R3</button>
+              <button type="button" class="pill" data-realm="4">R4</button>
+            </div>
+            <button type="button" id="ship-cargo-btn-clear" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+        </div>
+        <div class="cargo-field-group">
+          <input type="text" id="ship-cargo-search" class="cargo-select" placeholder="Search ships..." />
+          <div id="ship-cargo-selected-summary" class="hint"></div>
+        </div>
+        <div id="ship-cargo-input-list" class="sc-input-list"></div>
+      </div>
+
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>2. Cargo Ship Type</h2>
+          <span class="cargo-hint-tag" id="ship-cargo-selected-ship-tag">Freighter</span>
+        </div>
+        <div id="ship-cargo-primary-ships-grid" class="cargo-ship-cards-grid"></div>
+        <details class="collapsible">
+          <summary>Other cargo-capable ships</summary>
+          <div style="margin-top:8px;">
+            <select id="ship-cargo-other-ship-select" class="cargo-select"></select>
+          </div>
+        </details>
+      </div>
+
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>3. Cargo Expanding Technologies</h2>
+          <span id="ship-cargo-mult-badge" class="cargo-mult-badge">×1.00 (+0%)</span>
+        </div>
+        <div class="cargo-tech-list">
+          <div class="cargo-tech-row">
+            <div class="cargo-tech-info">
+              <div class="cargo-tech-name">Trade Networks <span class="cargo-realm-badge r2">R2</span></div>
+              <div class="cargo-tech-desc">+5% cargo capacity per level</div>
+            </div>
+            <div class="cargo-stepper compact">
+              <button type="button" class="cargo-step-btn" data-sc-tech-step="tradeNetworksLvl" data-dir="-1">−</button>
+              <input type="number" id="sc-tech-trade-networks" min="0" max="500" step="1" value="0" />
+              <button type="button" class="cargo-step-btn" data-sc-tech-step="tradeNetworksLvl" data-dir="1">+</button>
+            </div>
+          </div>
+          <div class="cargo-tech-row">
+            <div class="cargo-tech-info">
+              <div class="cargo-tech-name">Galactic Commerce <span class="cargo-realm-badge r4">R4</span></div>
+              <div class="cargo-tech-desc">+8% cargo capacity per level</div>
+            </div>
+            <div class="cargo-stepper compact">
+              <button type="button" class="cargo-step-btn" data-sc-tech-step="galacticCommerceLvl" data-dir="-1">−</button>
+              <input type="number" id="sc-tech-galactic-commerce" min="0" max="500" step="1" value="0" />
+              <button type="button" class="cargo-step-btn" data-sc-tech-step="galacticCommerceLvl" data-dir="1">+</button>
+            </div>
+          </div>
+          <div class="cargo-tech-row">
+            <div class="cargo-tech-info">
+              <div class="cargo-tech-name">Extra Cargo Bonus <span class="muted">(optional)</span></div>
+              <div class="cargo-tech-desc">Additional % from monuments, class, or events</div>
+            </div>
+            <div class="cargo-suffix-input">
+              <input type="number" id="sc-tech-extra-bonus" min="0" max="10000" step="1" value="0" />
+              <span class="cargo-suffix">%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cargo-panel">
+      <div class="cargo-card cargo-hero-card">
+        <div class="hero-top">
+          <div>
+            <div class="cargo-hero-eyebrow" id="sc-result-scope-label">Ship Build Order</div>
+            <div class="cargo-hero-ship-line">
+              <span id="sc-hero-ship-count" class="cargo-hero-number">0</span>
+              <span id="sc-hero-ship-name" class="cargo-hero-unit">Freighters</span>
+            </div>
+          </div>
+          <div class="hero-actions">
+            <button type="button" id="sc-btn-copy-ships" class="btn btn-primary btn-sm">Copy Count</button>
+            <button type="button" id="sc-btn-copy-summary" class="btn btn-ghost btn-sm">Copy Summary</button>
+          </div>
+        </div>
+        <div class="cargo-capacity-bar-wrap">
+          <div class="cargo-capacity-bar-track">
+            <div id="sc-capacity-bar-fill" class="cargo-capacity-bar-fill" style="width: 0%"></div>
+          </div>
+          <div class="cargo-capacity-stats">
+            <span>Cargo needed: <strong id="sc-stat-total-cargo">0</strong></span>
+            <span>Per ship: <strong id="sc-stat-per-ship">0</strong></span>
+            <span>Fleet cap: <strong id="sc-stat-fleet-cap">0</strong></span>
+            <span>Spare: <strong id="sc-stat-spare-cap">0</strong> (<span id="sc-stat-fill-pct">0%</span> full)</span>
+          </div>
+        </div>
+        <div class="cargo-hauler-compare">
+          <div class="cargo-compare-label">Quick compare haulers <span class="muted">(click to select)</span></div>
+          <div id="sc-hauler-compare-grid" class="cargo-compare-grid"></div>
+        </div>
+      </div>
+
+      <div class="cargo-card">
+        <div class="cargo-card-header">
+          <h2>Total Resources Needed</h2>
+          <span id="sc-total-resources-exact" class="cargo-hint-tag">0</span>
+        </div>
+        <div id="sc-resources-grid" class="cargo-resources-grid"></div>
+      </div>
+
+      <details class="collapsible" open>
+        <summary>Ship Cost Breakdown <span id="sc-breakdown-count" class="count-pill">0</span></summary>
+        <div class="cargo-table-wrap">
+          <table class="comp-table">
+            <thead id="sc-breakdown-thead"></thead>
+            <tbody id="sc-breakdown-tbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <div id="cargo-toast" class="cargo-toast" hidden></div>
+
   <script src="game-data.js"></script>
   <script src="i18n.js"></script>
   <script src="combat-engine.js"></script>
   <script src="optimizer.js"></script>
   <script src="app.js"></script>
+  <script src="building-cargo.js"></script>
+  <script src="ship-cargo.js"></script>
 </body>
 </html>
