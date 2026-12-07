@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Per Regna — Combat Simulator &amp; Minimum Fleet Finder</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <h1>Per Regna <span class="accent" data-i18n="appTitleAccent">Combat Simulator</span></h1>
+      <p class="subtitle" data-i18n="appSubtitle">Enter a scout report, pick your unlocked ships, and find the minimum fleet to win at 100%.</p>
+    </div>
+    <div class="header-right">
+      <div class="mode-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="optimizer" role="tab" aria-selected="true" data-i18n="tabOptimizer">Minimum Fleet Finder</button>
+        <button class="tab-btn" data-tab="sandbox" role="tab" aria-selected="false" data-i18n="tabSandbox">Custom Fleet Sandbox</button>
+      </div>
+      <div class="mode-tabs" id="lang-switcher" role="group" aria-label="Language">
+        <button class="tab-btn lang-btn active" data-lang="en">EN</button>
+        <button class="tab-btn lang-btn" data-lang="fr">FR</button>
+      </div>
+      <a href="per-regna-sim.user.js" class="btn btn-ghost btn-sm" title="1-click install if you have Tampermonkey" data-i18n="tmScriptLink">Tampermonkey Script</a>
+      <span id="wiki-sync-badge" class="sync-badge">Wiki Data</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT PANEL: SCOUT REPORT (ENEMY TARGET) -->
+    <section class="panel scout-panel">
+      <div class="panel-header">
+        <div>
+          <h2><span data-i18n="scoutReport">Scout Report</span> <span class="badge-danger" data-i18n="badgeEnemy">Enemy</span></h2>
+          <p class="hint" id="enemy-summary-line">No enemy units entered yet.</p>
+        </div>
+        <div class="header-actions">
+          <button id="btn-sample-scout" class="btn btn-ghost btn-sm" title="Load a sample scout report" data-i18n="btnSample">Sample</button>
+          <button id="btn-clear-enemy" class="btn btn-ghost btn-sm" data-i18n="btnClearAll">Clear All</button>
+        </div>
+      </div>
+
+      <!-- Paste Scout Report -->
+      <details class="collapsible" id="paste-section" open>
+        <summary><span data-i18n="pasteSummary">Paste Scout Report</span> <span class="muted" data-i18n="pasteHint">(supports in-game copy-paste)</span></summary>
+        <div class="paste-body">
+          <textarea
+            id="scout-paste-input"
+            rows="5"
+            placeholder="Paste your in-game scout report here, e.g.:&#10;Defenses&#10;Laser Turret:&#10;16.4k&#10;Unprotected Ships&#10;Cruiser:&#10;76k"
+          ></textarea>
+          <div class="paste-actions">
+            <button id="btn-parse-scout" class="btn btn-secondary btn-sm" data-i18n="btnParseFill">Parse &amp; Fill</button>
+            <span id="parse-status" class="parse-status"></span>
+          </div>
+        </div>
+      </details>
+
+      <!-- Realm Filter for Enemy Ships -->
+      <div class="section-bar">
+        <h3 data-i18n="enemyShipsHeading">Enemy Ships</h3>
+        <div class="realm-pills" id="enemy-ship-realm-filter">
+          <button class="pill active" data-realm="all" data-i18n="all">All</button>
+          <button class="pill" data-realm="1">R1</button>
+          <button class="pill" data-realm="2">R2</button>
+          <button class="pill" data-realm="3">R3</button>
+          <button class="pill" data-realm="4">R4</button>
+        </div>
+      </div>
+      <div id="enemy-ships-grid" class="unit-grid"></div>
+
+      <!-- Enemy Defenses -->
+      <details class="collapsible" id="enemy-defenses-section">
+        <summary>
+          <span data-i18n="enemyDefensesHeading">Enemy Planetary Defenses</span>
+          <span id="enemy-defenses-count" class="count-pill">0</span>
+        </summary>
+        <div id="enemy-defenses-grid" class="unit-grid"></div>
+      </details>
+
+      <!-- Enemy Research -->
+      <details class="collapsible" id="enemy-tech-section">
+        <summary>
+          <span data-i18n="enemyResearchHeading">Enemy Battle Research</span>
+          <span id="enemy-tech-count" class="count-pill">Lvl 0</span>
+        </summary>
+        <div id="enemy-tech-grid" class="tech-grid"></div>
+      </details>
+    </section>
+
+    <!-- RIGHT PANEL: YOUR FLEET, UNLOCKS & RESULTS -->
+    <section class="panel right-panel">
+      <!-- TAB 1: MINIMUM FLEET FINDER -->
+      <div id="tab-optimizer" class="tab-content active">
+        <div class="panel-header">
+          <div>
+            <h2 data-i18n="unlockedHeading">Your Unlocked / Allowed Ships</h2>
+            <p class="hint" data-i18n="unlockedHint">Select which ships the simulator is allowed to recommend. Saved automatically.</p>
+          </div>
+          <span id="unlocked-count-badge" class="badge-info">0 selected</span>
+        </div>
+
+        <div class="preset-bar">
+          <button class="pill preset-btn" data-preset="r1" data-i18n="presetR1">Realm 1</button>
+          <button class="pill preset-btn" data-preset="r12" data-i18n="presetR12">Realm 1–2</button>
+          <button class="pill preset-btn" data-preset="r123" data-i18n="presetR123">Realm 1–3</button>
+          <button class="pill preset-btn" data-preset="all-combat" data-i18n="presetAllCombat">All Combat</button>
+          <button class="pill preset-btn" data-preset="all" data-i18n="presetAllArmed">All Armed</button>
+          <button class="pill preset-btn" data-preset="none" data-i18n="btnClear">Clear</button>
+        </div>
+
+        <div id="unlocked-ships-container" class="unlock-groups"></div>
+
+        <!-- Your Current Ships (Owned Fleet) -->
+        <details class="collapsible" id="owned-ships-section">
+          <summary>
+            <span data-i18n="ownedHeading">Your Current Ships (Optional — Take Into Account)</span>
+            <span id="owned-ships-count" class="count-pill">0 ships</span>
+          </summary>
+          <div class="owned-body">
+            <div class="owned-toolbar">
+              <label class="checkbox-label">
+                <input type="checkbox" id="opt-use-owned" checked />
+                <span data-i18n="ownedInclude">Include my current ships when calculating minimum fleet</span>
+              </label>
+              <button id="btn-clear-owned" class="btn btn-ghost btn-sm" type="button" data-i18n="ownedClear">Clear My Ships</button>
+            </div>
+            <div id="owned-ships-grid" class="unit-grid"></div>
+          </div>
+        </details>
+
+        <!-- Your Battle Research -->
+        <details class="collapsible" id="attacker-tech-section">
+          <summary>
+            <span data-i18n="yourResearchHeading">Your Battle Research</span>
+            <span id="attacker-tech-count" class="count-pill">Lvl 0</span>
+          </summary>
+          <div id="attacker-tech-grid" class="tech-grid"></div>
+        </details>
+
+        <!-- Optimizer Controls -->
+        <div class="controls-card">
+          <div class="control-group">
+            <label for="opt-goal" data-i18n="lblVictoryCond">Victory Condition</label>
+            <select id="opt-goal">
+              <option value="win100" selected data-i18n="optWin100">100% Win Rate (Losses Allowed)</option>
+              <option value="flawless" data-i18n="optFlawless">100% Flawless (Zero Ship Losses)</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="opt-metric" data-i18n="lblMinimizeBy">Minimize By</label>
+            <select id="opt-metric">
+              <option value="weighted_cost" selected data-i18n="optWeightedCost">Weighted Resource Cost</option>
+              <option value="min_losses" data-i18n="optMinLosses">Lowest Battle Losses</option>
+              <option value="raw_cost" data-i18n="optRawCost">Total Raw Resources</option>
+              <option value="ship_count" data-i18n="optShipCount">Fewest Total Ships</option>
+            </select>
+          </div>
+          <div class="control-group checkbox-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="opt-allow-mixed" checked />
+              <span data-i18n="optAllowMixed">Allow Mixed Fleets (Screen + Counter)</span>
+            </label>
+          </div>
+          <button id="btn-solve" class="btn btn-primary btn-lg" data-i18n="btnSolve">
+            Find Minimum Fleet
+          </button>
+        </div>
+
+        <!-- Results Area -->
+        <div id="optimizer-results" class="results-area">
+          <div class="empty-state">
+            <div class="empty-icon">⚔️</div>
+            <p data-i18n-html="emptyOptimizer">Enter enemy ships from your scout report on the left and click <strong>Find Minimum Fleet</strong>.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: CUSTOM FLEET SANDBOX -->
+      <div id="tab-sandbox" class="tab-content">
+        <div class="panel-header">
+          <div>
+            <h2 data-i18n="sandboxHeading">Custom Fleet Sandbox</h2>
+            <p class="hint" data-i18n="sandboxHint">Test any specific attacking fleet against the scout report on the left.</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-clear-sandbox" class="btn btn-ghost btn-sm" data-i18n="btnClear">Clear</button>
+            <button id="btn-run-sandbox" class="btn btn-primary btn-sm" data-i18n="btnSimulate">Simulate (100 Trials)</button>
+          </div>
+        </div>
+        <div id="sandbox-ships-grid" class="unit-grid"></div>
+        <div id="sandbox-results" class="results-area">
+          <div class="empty-state">
+            <div class="empty-icon">🧪</div>
+            <p data-i18n-html="emptySandbox">Set your attacking ship counts above (or click <strong>Test in Sandbox</strong> from a recommended fleet) and click <strong>Simulate</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="game-data.js"></script>
+  <script src="i18n.js"></script>
+  <script src="combat-engine.js"></script>
+  <script src="optimizer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
