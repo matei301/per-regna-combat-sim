@@ -1,16 +1,16 @@
 // ==UserScript==
 // @name         Per Regna — Minimum Fleet Combat Helper
 // @namespace    https://matei301.github.io/per-regna-combat-sim/
-// @version      1.6.0
+// @version      1.7.0
 // @description  Read-only overlay that scans your fleet/research and scout reports to calculate the minimum ships needed (from what you own) for 100% Win or Zero Losses. Supports EN/FR. No automation or game requests.
 // @author       Per Regna Tools
 // @match        https://*.perregna.com/*
 // @match        https://perregna.com/*
 // @exclude      https://wiki.perregna.com/*
-// @require      https://matei301.github.io/per-regna-combat-sim/game-data.js?v=1.6.0
-// @require      https://matei301.github.io/per-regna-combat-sim/i18n.js?v=1.6.0
-// @require      https://matei301.github.io/per-regna-combat-sim/combat-engine.js?v=1.6.0
-// @require      https://matei301.github.io/per-regna-combat-sim/optimizer.js?v=1.6.0
+// @require      https://matei301.github.io/per-regna-combat-sim/game-data.js?v=1.7.0
+// @require      https://matei301.github.io/per-regna-combat-sim/i18n.js?v=1.7.0
+// @require      https://matei301.github.io/per-regna-combat-sim/combat-engine.js?v=1.7.0
+// @require      https://matei301.github.io/per-regna-combat-sim/optimizer.js?v=1.7.0
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addStyle
@@ -113,6 +113,94 @@
     const entries = Object.entries(obj || {}).filter(([, v]) => v > 0);
     if (entries.length === 0) return "None";
     return entries.map(([k, v]) => `${fmtExact(v)} ${k}`).join(" + ");
+  }
+
+  // Smart DOM card-level scanner for the Research Lab page (all realms R1-R4 in one click).
+  // Finds each research title element in the DOM, inspects its card container, and extracts
+  // its OWN level while ignoring "Requires: OtherTech L4" prerequisite lines!
+  function scanResearchLabDOM() {
+    const overlay = document.getElementById("pr-sim-root");
+    const techList = DATA.combat_research || [];
+    const techByLower = Object.create(null);
+    for (const r of techList) techByLower[r.name.toLowerCase()] = r.name;
+
+    const found = {};
+    const candidates = document.querySelectorAll("h1, h2, h3, h4, h5, h6, strong, b, span, div, p");
+    const levelRe = /\b(?:level|lvl|lv|niv|niveau|l)\.?\s*[:#]?\s*(\d{1,3})\b/i;
+
+    for (const el of candidates) {
+      if (overlay && (el === overlay || overlay.contains(el))) continue;
+      // Only check leaf-ish title nodes so we don't match giant wrapper divs
+      if (el.children && el.children.length > 3) continue;
+      const rawText = (el.textContent || "").trim();
+      if (!rawText || rawText.length > 48) continue;
+
+      // Exact title match (optionally with trailing colon or level badge)
+      const lower = rawText.toLowerCase().replace(/\s*[:\-–—].*$/, "").trim();
+      const canonical = techByLower[lower];
+      if (!canonical) continue;
+
+      // Skip if this node itself is inside a requirements block
+      const parentTextLow = (el.parentElement ? el.parentElement.textContent || "" : "").toLowerCase();
+      if (/^(requires|requirements|requis|prérequis|prereq)\b/i.test(parentTextLow.trim())) continue;
+
+      // Walk up 1..4 ancestors to find the card container for this single research
+      let card = el;
+      for (let up = 0; up < 4 && card.parentElement; up++) {
+        const p = card.parentElement;
+        if (p === document.body || p === document.documentElement) break;
+        const pTxt = (p.textContent || "").trim();
+        // Stop climbing if the ancestor contains too much text (multiple cards)
+        if (pTxt.length > 650) break;
+        card = p;
+        // If this ancestor already contains a level indicator, we found the card!
+        if (levelRe.test(pTxt)) break;
+      }
+
+      const cardLines = (card.innerText || card.textContent || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+      // Filter out requirement / prerequisite lines so we NEVER read "Capital Ship Doctrine L4" from another card's reqs
+      const ownLines = [];
+      let inReqBlock = false;
+      for (const ln of cardLines) {
+        if (/^(requires|requirements|requis|prérequis|needed|unlock)/i.test(ln)) {
+          inReqBlock = true;
+          continue;
+        }
+        if (inReqBlock) {
+          // Stop skipping once we hit a button/cost/effect line
+          if (/^(cost|coût|research|upgrade|effect|steel|quartz|gas|time)/i.test(ln)) {
+            inReqBlock = false;
+          } else {
+            continue;
+          }
+        }
+        if (/\b(requires|prereq|requis)\b/i.test(ln)) continue;
+        ownLines.push(ln);
+      }
+
+      // Extract the card's own level from its non-requirement lines
+      let lvl = null;
+      for (const ln of ownLines) {
+        const m = ln.match(levelRe);
+        if (m) {
+          const val = parseInt(m[1], 10);
+          if (Number.isFinite(val) && val >= 0 && val <= 200) {
+            lvl = val;
+            break;
+          }
+        }
+      }
+
+      if (lvl !== null && lvl > 0) {
+        found[canonical] = lvl;
+      }
+    }
+
+    return found;
   }
 
   // Extract the best text block from the page:
@@ -316,6 +404,38 @@
         border-color: #4ea1ff;
         color: #fff;
       }
+      .pr-tech-editor {
+        display: none;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        margin-top: 8px;
+        max-height: 180px;
+        overflow-y: auto;
+        padding-top: 6px;
+        border-top: 1px solid #1f2c47;
+      }
+      .pr-tech-editor.open { display: grid; }
+      .pr-tech-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 4px;
+        background: #0b111e;
+        border: 1px solid #243350;
+        border-radius: 5px;
+        padding: 3px 6px;
+        font-size: 11px;
+      }
+      .pr-tech-item input {
+        width: 40px;
+        background: #141e33;
+        border: 1px solid #2b3c5e;
+        border-radius: 4px;
+        color: #fff;
+        padding: 2px 4px;
+        text-align: right;
+        font-size: 11px;
+      }
       .pr-footer {
         display: flex;
         justify-content: space-between;
@@ -366,8 +486,10 @@
             <div id="pr-ship-chips" class="pr-chips"></div>
             <div class="pr-row" style="margin-top:8px;">
               <button class="pr-btn" id="pr-btn-scan-fleet" title="Open your Fleet/Hangar screen (or highlight your ships) and click">Scan My Ships</button>
-              <button class="pr-btn" id="pr-btn-scan-tech" title="Open your Research screen (or highlight your techs) and click">Scan My Tech</button>
+              <button class="pr-btn" id="pr-btn-scan-tech" title="Open your Research Lab and click to scan all realms">Scan My Tech</button>
+              <button class="pr-btn pr-btn-sm" id="pr-btn-edit-tech" title="View or edit your saved combat research levels">Techs</button>
             </div>
+            <div id="pr-tech-editor" class="pr-tech-editor"></div>
           </div>
 
           <div class="pr-row">
@@ -551,18 +673,68 @@
       setStatus(`Saved ${countTypes} ship types from ${scan.source}! Click chips above to toggle which ships to use.`, "pr-ok");
     });
 
+    function renderTechEditor() {
+      const ed = document.getElementById("pr-tech-editor");
+      if (!ed) return;
+      ed.innerHTML = "";
+      for (const r of DATA.combat_research || []) {
+        const val = state.myTech[r.name] || 0;
+        const row = document.createElement("div");
+        row.className = "pr-tech-item";
+        row.title = `R${r.realm}: ${(r.effects || []).join(" | ")}`;
+        row.innerHTML = `
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">R${r.realm} ${r.name}</span>
+          <input type="number" min="0" max="200" value="${val > 0 ? val : ""}" placeholder="0" />
+        `;
+        const inp = row.querySelector("input");
+        inp.addEventListener("input", () => {
+          const n = Math.max(0, Math.min(200, Math.floor(Number(inp.value) || 0)));
+          if (n > 0) state.myTech[r.name] = n;
+          else delete state.myTech[r.name];
+          saveJSON(KEY_TECH, state.myTech);
+          renderMySummary();
+        });
+        ed.appendChild(row);
+      }
+    }
+
+    document.getElementById("pr-btn-edit-tech").addEventListener("click", () => {
+      const ed = document.getElementById("pr-tech-editor");
+      if (!ed) return;
+      const opening = !ed.classList.contains("open");
+      ed.classList.toggle("open", opening);
+      if (opening) renderTechEditor();
+    });
+
     document.getElementById("pr-btn-scan-tech").addEventListener("click", () => {
-      const scan = getPageScanText();
-      const parsed = OPT.parseScoutReportText(scan.text, DATA);
-      const countTechs = Object.keys(parsed.tech || {}).length;
+      const sel = (window.getSelection && window.getSelection().toString().trim()) || "";
+      let scanned = {};
+      let via = "Research Lab DOM";
+      if (sel.length >= 10) {
+        scanned = OPT.parseScoutReportText(sel, DATA).tech || {};
+        via = "selection";
+      } else {
+        // Card-level DOM scan across ALL realms in the open Research Lab (ignores "Requires:" lines!)
+        scanned = scanResearchLabDOM();
+        if (Object.keys(scanned).length === 0) {
+          const scan = getPageScanText();
+          scanned = OPT.parseScoutReportText(scan.text, DATA).tech || {};
+          via = scan.source;
+        }
+      }
+
+      const countTechs = Object.keys(scanned).length;
       if (countTechs === 0) {
-        setStatus("No battle research found on screen. Open Research or highlight your tech list first.", "pr-warn");
+        setStatus("No combat research found on screen. Open Research Lab (or click Techs to enter manually).", "pr-warn");
         return;
       }
-      state.myTech = Object.assign({}, state.myTech, parsed.tech);
+      // Replace stale requirement-polluted tech with clean full-page scan when scanning DOM
+      state.myTech = via === "selection" ? Object.assign({}, state.myTech, scanned) : scanned;
       saveJSON(KEY_TECH, state.myTech);
       renderMySummary();
-      setStatus(`Saved ${countTechs} combat techs from ${scan.source}!`, "pr-ok");
+      const ed = document.getElementById("pr-tech-editor");
+      if (ed && ed.classList.contains("open")) renderTechEditor();
+      setStatus(`Saved ${countTechs} combat techs from ${via}! Click "Techs" to verify.`, "pr-ok");
     });
 
     function applyTmLanguage() {
@@ -736,7 +908,7 @@
   function buildCalibrationSnapshot(res, parsed, primary, worst) {
     return JSON.stringify(
       {
-        source: "tampermonkey-v1.4.0",
+        source: "tampermonkey-v1.7.0",
         goal: res.goal,
         ownedStatus: res.ownedStatus,
         attacker: {
