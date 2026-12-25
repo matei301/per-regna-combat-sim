@@ -202,6 +202,20 @@
 
   root.BuildingCargoCalc = CALC;
 
+  // Shared live state between Building Cargo and Ship Cargo tabs so both tabs can add up automatically
+  root.PR_CARGO_SHARED = root.PR_CARGO_SHARED || {
+    building: { totals: emptyResourceMap(), grandTotal: 0, overflow: false, label: '' },
+    ship: { totals: emptyResourceMap(), grandTotal: 0, overflow: false, label: '' },
+  };
+
+  function addResourceMaps(a, b) {
+    const out = emptyResourceMap();
+    for (const key of RESOURCE_KEYS) {
+      out[key] = (Number(a && a[key]) || 0) + (Number(b && b[key]) || 0);
+    }
+    return out;
+  }
+
   // ============================================================================
   // UI Controller for #tab-cargo
   // ============================================================================
@@ -222,6 +236,7 @@
       extraBonusPct: 0,
       queue: [],
       useQueue: true,
+      combineTabs: true,
     };
 
     let state = loadState();
@@ -250,6 +265,7 @@
           tradeNetworksLvl: state.tradeNetworksLvl,
           galacticCommerceLvl: state.galacticCommerceLvl,
           extraBonusPct: state.extraBonusPct,
+          combineTabs: state.combineTabs,
         },
       }));
     }
@@ -281,6 +297,7 @@
       resultScopeLabel: document.getElementById('cargo-result-scope-label'),
       heroShipCount: document.getElementById('cargo-hero-ship-count'),
       heroShipName: document.getElementById('cargo-hero-ship-name'),
+      combineToggle: document.getElementById('cargo-combine-toggle'),
       btnCopyShips: document.getElementById('cargo-btn-copy-ships'),
       btnCopySummary: document.getElementById('cargo-btn-copy-summary'),
       capacityBarFill: document.getElementById('cargo-capacity-bar-fill'),
@@ -471,8 +488,8 @@
       });
     }
 
-    function renderBreakdownTable(activeQueueMode, singleResult, totals, grandTotal) {
-      const activeResources = CALC.RESOURCES.filter((r) => (totals[r.key] || 0) > 0);
+    function renderBreakdownTable(activeQueueMode, singleResult, ownTotals, ownGrandTotal, combinedTotals, combinedGrandTotal, shipExtra) {
+      const activeResources = CALC.RESOURCES.filter((r) => (combinedTotals[r.key] || 0) > 0);
       const cols = activeResources.length > 0 ? activeResources : CALC.RESOURCES.slice(0, 3);
 
       const headerCells = [
@@ -509,13 +526,23 @@
         }
       }
 
-      if ((activeQueueMode && state.queue.length > 0) || singleResult.levels.length > 0) {
+      if (shipExtra && shipExtra.grandTotal > 0) {
+        const shipTr = document.createElement('tr');
+        shipTr.innerHTML = [
+          `<td style="color:var(--accent)">+ Ship Cargo (${shipExtra.label || 'Ships'})</td>`,
+          ...cols.map((r) => `<td>${CALC.formatExact(shipExtra.totals[r.key] || 0)}</td>`),
+          `<td>${CALC.formatExact(shipExtra.grandTotal)}</td>`,
+        ].join('');
+        els.breakdownTbody.appendChild(shipTr);
+      }
+
+      if ((activeQueueMode && state.queue.length > 0) || singleResult.levels.length > 0 || (shipExtra && shipExtra.grandTotal > 0)) {
         const totalTr = document.createElement('tr');
         totalTr.className = 'total-row';
         totalTr.innerHTML = [
-          `<td>Total</td>`,
-          ...cols.map((r) => `<td>${CALC.formatExact(totals[r.key] || 0)}</td>`),
-          `<td>${CALC.formatExact(grandTotal)}</td>`,
+          `<td>${shipExtra && shipExtra.grandTotal > 0 ? 'Combined Total' : 'Total'}</td>`,
+          ...cols.map((r) => `<td>${CALC.formatExact(combinedTotals[r.key] || 0)}</td>`),
+          `<td>${CALC.formatExact(combinedGrandTotal)}</td>`,
         ].join('');
         els.breakdownTbody.appendChild(totalTr);
       } else {
@@ -525,7 +552,7 @@
       }
     }
 
-    function renderResults() {
+    function renderResults(skipBroadcast) {
       const building = getBuilding(state.buildingName);
       const ship = getShip(state.selectedShipName);
       const tech = getTechState();
@@ -533,13 +560,14 @@
 
       els.selectedShipTag.textContent = ship.name;
       els.cargoMultBadge.textContent = `×${multInfo.multiplier.toFixed(2)} (+${multInfo.bonusPct}%)`;
+      if (els.combineToggle) els.combineToggle.checked = state.combineTabs !== false;
 
       const activeQueueMode = state.queue.length > 0 && state.useQueue;
       const singleResult = CALC.calculateBuildingUpgrade(building, state.currentLevel, state.targetLevel);
-      let totals;
-      let grandTotal;
+      let ownTotals;
+      let ownGrandTotal;
       let overflow = false;
-      let scopeLabel;
+      let ownScopeLabel;
 
       if (state.targetLevel <= state.currentLevel) {
         els.levelWarning.hidden = false;
@@ -556,16 +584,36 @@
           CALC.calculateBuildingUpgrade(getBuilding(q.buildingName), q.currentLevel, q.targetLevel)
         );
         const agg = CALC.aggregateUpgrades(queueResults);
-        totals = agg.totals;
-        grandTotal = agg.grandTotal;
+        ownTotals = agg.totals;
+        ownGrandTotal = agg.grandTotal;
         overflow = agg.overflow;
-        scopeLabel = `Shipment Queue · ${state.queue.length} building upgrade${state.queue.length === 1 ? '' : 's'}`;
+        ownScopeLabel = `Shipment Queue · ${state.queue.length} building upgrade${state.queue.length === 1 ? '' : 's'}`;
       } else {
-        totals = singleResult.totals;
-        grandTotal = singleResult.grandTotal;
+        ownTotals = singleResult.totals;
+        ownGrandTotal = singleResult.grandTotal;
         overflow = singleResult.overflow;
-        scopeLabel = `${building.name} · Level ${state.currentLevel} → ${state.targetLevel} (${singleResult.levelSpan} level${singleResult.levelSpan === 1 ? '' : 's'})`;
+        ownScopeLabel = `${building.name} · Level ${state.currentLevel} → ${state.targetLevel} (${singleResult.levelSpan} level${singleResult.levelSpan === 1 ? '' : 's'})`;
       }
+
+      // Publish live Building Cargo totals for the Ship Cargo tab
+      root.PR_CARGO_SHARED.building = {
+        totals: ownTotals,
+        grandTotal: ownGrandTotal,
+        overflow,
+        label: ownScopeLabel,
+      };
+      if (!skipBroadcast) {
+        root.dispatchEvent(new CustomEvent('pr-cargo-totals-changed', { detail: { source: 'building-cargo' } }));
+      }
+
+      const shipShared = root.PR_CARGO_SHARED.ship;
+      const includeShips = state.combineTabs !== false && shipShared && shipShared.grandTotal > 0;
+      const totals = includeShips ? addResourceMaps(ownTotals, shipShared.totals) : ownTotals;
+      const grandTotal = includeShips ? ownGrandTotal + shipShared.grandTotal : ownGrandTotal;
+      if (includeShips && shipShared.overflow) overflow = true;
+      const scopeLabel = includeShips
+        ? `Combined: ${ownScopeLabel} + Ship Cargo (${shipShared.label || 'Ships'})`
+        : ownScopeLabel;
 
       const shipCalc = CALC.calculateShipsNeeded(totals, ship, tech);
 
@@ -627,7 +675,15 @@
         els.resourcesGrid.appendChild(card);
       }
 
-      renderBreakdownTable(activeQueueMode, singleResult, totals, grandTotal);
+      renderBreakdownTable(
+        activeQueueMode,
+        singleResult,
+        ownTotals,
+        ownGrandTotal,
+        totals,
+        grandTotal,
+        includeShips ? shipShared : null
+      );
 
       els.btnCopyShips.onclick = () => {
         copyText(String(shipCalc.shipsNeeded), `${CALC.formatExact(shipCalc.shipsNeeded)} ${pluralizeShip(ship.name, shipCalc.shipsNeeded)}`);
@@ -777,6 +833,14 @@
       });
     });
 
+    if (els.combineToggle) {
+      els.combineToggle.addEventListener('change', () => {
+        state.combineTabs = els.combineToggle.checked;
+        saveState();
+        renderResults(true);
+      });
+    }
+
     root.addEventListener('pr-cargo-prefs-changed', (e) => {
       const detail = e.detail || {};
       if (detail.source === 'building-cargo') return;
@@ -784,7 +848,14 @@
       if (detail.tradeNetworksLvl !== undefined) state.tradeNetworksLvl = detail.tradeNetworksLvl;
       if (detail.galacticCommerceLvl !== undefined) state.galacticCommerceLvl = detail.galacticCommerceLvl;
       if (detail.extraBonusPct !== undefined) state.extraBonusPct = detail.extraBonusPct;
+      if (detail.combineTabs !== undefined) state.combineTabs = detail.combineTabs;
       renderAll();
+    });
+
+    root.addEventListener('pr-cargo-totals-changed', (e) => {
+      const detail = e.detail || {};
+      if (detail.source === 'building-cargo') return;
+      renderResults(true);
     });
 
     renderOtherShipSelect();
